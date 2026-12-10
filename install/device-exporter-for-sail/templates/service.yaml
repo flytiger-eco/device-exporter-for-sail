@@ -1,0 +1,28 @@
+{{- if .Values.service.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "device-exporter-for-sail.fullname" . }}
+  labels:
+    {{- include "device-exporter-for-sail.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  # Optional and disabled by default: a ClusterIP VIP load-balances each scrape
+  # across all exporter pods, which is wrong for a per-node exporter. Prefer
+  # pod-level scraping (see the podAnnotations example in values.yaml); set
+  # service.headless=true for per-pod DNS instead of a load-balanced VIP.
+  type: ClusterIP
+  {{- if .Values.service.headless }}
+  clusterIP: None
+  {{- end }}
+  selector:
+    {{- include "device-exporter-for-sail.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: metrics
+      port: {{ .Values.service.port }}
+      targetPort: metrics
+      protocol: TCP
+{{- end }}

@@ -1,0 +1,16 @@
+apiVersion: v2
+name: device-exporter-for-sail
+description: A Prometheus exporter for SAIL accelerators
+type: application
+version: 0.1.0
+appVersion: 0.1.0
+keywords:
+  - exporter
+  - prometheus
+  - sail
+  - ppu
+  - monitoring
+kubeVersion: '>=1.22.0-0'
+maintainers:
+  - name: flytiger-eco
+    url: https://github.com/flytiger-eco

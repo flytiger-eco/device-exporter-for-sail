@@ -1,0 +1,153 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "graphTooltip": 1,
+  "title": "SAIL Device Exporter",
+  "uid": "sail-device-exporter",
+  "tags": ["sail", "ppu", "accelerator"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {}
+      },
+      {
+        "name": "hostname",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": "label_values(sail_device_temperature_celsius, hostname)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true
+      },
+      {
+        "name": "device",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": "label_values(sail_device_temperature_celsius{hostname=~\"$hostname\"}, device)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "timeseries",
+      "id": 1,
+      "title": "Device temperature",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "celsius" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "max by (hostname, device) (sail_device_temperature_celsius{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "{{hostname}} {{device}}" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 2,
+      "title": "Power usage",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "watt" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "max by (hostname, device) (sail_device_power_usage_watts{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "{{hostname}} {{device}}" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 3,
+      "title": "Compute / memory utilization",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "percent", "max": 100 }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "max by (hostname, device) (sail_device_utilization_percent{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "compute {{device}}" },
+        { "refId": "B", "expr": "max by (hostname, device) (sail_device_memory_utilization_percent{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "memory {{device}}" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 4,
+      "title": "Framebuffer memory used",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "max by (hostname, device) (sail_device_memory_used_bytes{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "{{hostname}} {{device}}" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 5,
+      "title": "SM clock",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "MHz" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "max by (hostname, device) (sail_device_sm_clock_mhz{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "{{hostname}} {{device}}" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 6,
+      "title": "ECC errors (rate)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "max by (hostname, device) (rate(sail_device_ecc_single_bit_volatile_total{hostname=~\"$hostname\",device=~\"$device\"}[5m]))", "legendFormat": "SBE {{device}}" },
+        { "refId": "B", "expr": "max by (hostname, device) (rate(sail_device_ecc_double_bit_volatile_total{hostname=~\"$hostname\",device=~\"$device\"}[5m]))", "legendFormat": "DBE {{device}}" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 7,
+      "title": "Cache hit rates",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "fieldConfig": { "defaults": { "unit": "percent", "max": 100 }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "max by (hostname, device) (sail_device_ksd_cache_hit_rate_percent{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "KSD {{device}}" },
+        { "refId": "B", "expr": "max by (hostname, device) (sail_device_kvd_cache_hit_rate_percent{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "KVD {{device}}" },
+        { "refId": "C", "expr": "max by (hostname, device) (sail_device_l2_cache_hit_rate_percent{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "L2 {{device}}" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 8,
+      "title": "ICN throughput",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "fieldConfig": { "defaults": { "unit": "Bps" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "max by (hostname, device) (sail_device_icn_transmit_bytes_per_second{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "tx {{device}}" },
+        { "refId": "B", "expr": "max by (hostname, device) (sail_device_icn_receive_bytes_per_second{hostname=~\"$hostname\",device=~\"$device\"})", "legendFormat": "rx {{device}}" }
+      ]
+    },
+    {
+      "type": "stat",
+      "id": 9,
+      "title": "Allocation validity",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 32 },
+      "fieldConfig": { "defaults": { "unit": "short", "mappings": [ { "type": "value", "options": { "0": { "text": "UNKNOWN", "color": "red" }, "1": { "text": "VALID", "color": "green" } } } ] }, "overrides": [] },
+      "targets": [ { "refId": "A", "expr": "sail_allocation_valid{hostname=~\"$hostname\"}", "legendFormat": "{{hostname}}" } ]
+    },
+    {
+      "type": "stat",
+      "id": 10,
+      "title": "Allocated devices",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 32 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [ { "refId": "A", "expr": "sail_allocated_devices{hostname=~\"$hostname\"}", "legendFormat": "{{hostname}}" } ]
+    }
+  ]
+}

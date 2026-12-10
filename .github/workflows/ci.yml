@@ -1,0 +1,86 @@
+# CI for the SAIL device exporter: source-quality gates (vet / race tests / lint).
+#
+# Image builds are intentionally not part of CI. Maintainers build and push
+# images manually via `make build`, then deploy them to a cluster for
+# verification.
+#
+# Note: the SAIL management binding loads libhgml.so through dlopen, so no
+# native libraries need to be linked at build time. CGO_ENABLED=1 is enough for
+# vet/test in CI; SAIL hardware is only required at runtime.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "1"
+
+jobs:
+  vet:
+    name: go vet
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: "1.27"
+      - name: Run go vet
+        run: go vet ./...
+
+  test:
+    name: go test -race
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: "1.27"
+      - name: Run race tests
+        run: go test -race -count=1 ./...
+
+  lint:
+    name: golangci-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: "1.27"
+      # golangci-lint must be built with a Go toolchain at least as new as the
+      # one declared in go.mod (go 1.27). Prebuilt golangci/golangci-lint
+      # releases can lag behind, so install a pinned version with `go install`
+      # using the job's Go toolchain. Bump the pin deliberately when upgrading.
+      - name: Install golangci-lint
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+      - name: Run golangci-lint
+        run: golangci-lint run ./...
+
+  helm:
+    name: helm chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4
+      - name: Lint chart
+        run: helm lint install/device-exporter-for-sail
+      # Structural render assertions (parsed YAML, not grep): SA binding never
+      # "default", release-scoped cluster names + multi-release collision test,
+      # pod-read RBAC gated on pod mapping, SDK host path required, SAIL node
+      # scheduling, per-node scraping, standalone manifests, run.sh forwarding.
+      - name: Ensure PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install pyyaml
+      - name: Structural render assertions
+        run: python3 .github/workflows/helm-render-checks.py install/device-exporter-for-sail install run.sh
+      - name: Entry point forwards container args
+        run: |
+          set -eu
+          bash -n run.sh
+          grep -Fxq 'exec /usr/bin/device-exporter-for-sail "$@"' run.sh

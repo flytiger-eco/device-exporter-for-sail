@@ -1,0 +1,121 @@
+# Standalone DaemonSet for device-exporter-for-sail (no Helm).
+# Apply install/rbac.yaml first. The runtime libraries (libhgml.so / libuki.so)
+# are proprietary and NOT bundled in the image, so the node's SAIL SDK library
+# directory is mounted below and LD_LIBRARY_PATH points at the mount. Adjust
+# the hostPath to your nodes' SDK layout (or use an image that already bundles
+# the libraries and remove the mount + LD_LIBRARY_PATH).
+#
+# No Service is shipped: a ClusterIP VIP would load-balance scrapes across
+# nodes, which is wrong for a per-node exporter. Scrape the pods directly on
+# port 9400, e.g. with Prometheus pod annotations:
+#   prometheus.io/scrape: "true"
+#   prometheus.io/port: "9400"
+#   prometheus.io/path: /metrics
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: device-exporter-for-sail
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: device-exporter-for-sail
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: device-exporter-for-sail
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: device-exporter-for-sail
+    spec:
+      serviceAccountName: device-exporter-for-sail
+      # Only schedule on SAIL nodes: the exporter exits when it finds no SAIL
+      # devices. Matches the device-plugin-for-sail scheduling label.
+      nodeSelector:
+        t-head.cn/ppu.schedule: "true"
+      # Tolerations scoped to SAIL taint keys (the nodeSelector above already
+      # keeps the exporter off non-SAIL nodes). Override with your cluster's
+      # SAIL taint keys, or use [{operator: Exists}] to tolerate all taints on
+      # SAIL nodes (the device-plugin-for-sail default).
+      tolerations:
+        - key: t-head.cn/ppu.schedule
+          operator: Exists
+      # The pod-mapping UID resolver needs the service-account token to talk
+      # to the API server; set to false when disabling pod mapping.
+      automountServiceAccountToken: true
+      containers:
+        - name: exporter
+          image: ghcr.io/flytiger-eco/device-exporter-for-sail:v0.1.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            # Privileged is required for HGML device access: the management
+            # library opens the SAIL device nodes (/dev/alixpu*) and issues
+            # ioctls, and Kubernetes cannot express the needed device-cgroup
+            # allowlist without privileged. Aligned with device-plugin-for-sail.
+            privileged: true
+            # Telemetry is read-only and logs go to stderr; the exporter never
+            # writes to the container filesystem.
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: metrics
+              containerPort: 9400
+          env:
+            - name: EXPORTER_ADDRESS
+              value: ":9400"
+            - name: EXPORTER_RESOURCE_NAME
+              value: "t-head.cn/ppu"
+            - name: EXPORTER_ENABLE_POD_MAPPING
+              value: "true"
+            - name: EXPORTER_ENABLE_MIG
+              value: "true"
+            - name: EXPORTER_POD_RESOURCES_SOCKET
+              value: "/var/lib/kubelet/pod-resources/kubelet.sock"
+            - name: EXPORTER_HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: LD_LIBRARY_PATH
+              value: "/opt/ppu-sdk/lib"
+          volumeMounts:
+            - name: pod-resources
+              mountPath: /var/lib/kubelet/pod-resources
+              readOnly: true
+            - name: ppu-sdk-lib
+              mountPath: /opt/ppu-sdk/lib
+              readOnly: true
+            # HGML ioctls need write access to the device nodes.
+            - name: dev
+              mountPath: /dev
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: pod-resources
+          hostPath:
+            path: /var/lib/kubelet/pod-resources
+            type: Directory
+        - name: ppu-sdk-lib
+          hostPath:
+            path: /usr/local/SAIL_SDK/targets/x86_64-linux/lib
+            type: Directory
+        - name: dev
+          hostPath:
+            path: /dev
+            type: Directory

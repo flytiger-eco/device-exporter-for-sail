@@ -1,0 +1,42 @@
+# Standalone RBAC for device-exporter-for-sail (no Helm). The pod-read
+# ClusterRole/Binding is only needed when pod mapping is enabled (the default):
+# the exporter then resolves pod UIDs through targeted API "get" calls. Delete
+# the ClusterRole/ClusterRoleBinding when running with
+# EXPORTER_ENABLE_POD_MAPPING=false.
+#
+# These cluster-scoped names are for a single install. For multiple installs,
+# rename the ClusterRole/ClusterRoleBinding per install (the Helm chart scopes
+# them by release name and namespace automatically).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: device-exporter-for-sail
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: device-exporter-for-sail
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: device-exporter-for-sail
+  labels:
+    app.kubernetes.io/name: device-exporter-for-sail
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: device-exporter-for-sail
+  labels:
+    app.kubernetes.io/name: device-exporter-for-sail
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: device-exporter-for-sail
+subjects:
+  - kind: ServiceAccount
+    name: device-exporter-for-sail
+    namespace: kube-system

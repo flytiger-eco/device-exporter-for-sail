@@ -1,0 +1,19 @@
+.idea
+.vscode
+
+.DS_Store
+
+# Local agent/tooling runtime artifacts
+.remember/
+.qoder/
+.claude/
+
+# Build output and local tooling/test artifacts
+dist/
+bin/
+__pycache__/
+*.pyc
+
+# Go module dependencies are not vendored in the release tree.
+# Fetch them with `go mod download` (or `go mod vendor` locally).
+vendor/

@@ -1,0 +1,16 @@
+# Keep the build context minimal and reproducible: only source, manifests and
+# module metadata are needed. The builder materializes dependencies with
+# `go mod vendor` when no vendor/ tree is supplied; a pre-vendored context is
+# also accepted (used as-is), so vendor/ is not excluded here.
+.git
+.github
+.claude
+.idea
+.qoder
+.remember
+dist
+bin
+docs
+install
+*.md
+!README.md

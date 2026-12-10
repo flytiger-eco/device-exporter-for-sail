@@ -1,0 +1,121 @@
+# device-exporter-for-sail default values.
+
+image:
+  repository: ghcr.io/flytiger-eco/device-exporter-for-sail
+  tag: v0.1.0
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Extra nodeSelector entries merged into the pod spec (AND-ed with the SAIL
+# node affinity below). Use it to pin the exporter to specific SAIL nodes, e.g.
+#   nodeSelector:
+#     kubernetes.io/hostname: node-1
+nodeSelector: {}
+
+# Required SAIL node affinity (a nodeAffinity object). The exporter exits when
+# it finds no SAIL devices, so it must only schedule on SAIL nodes. The default
+# matches device-plugin-for-sail: nodes labeled for SAIL scheduling
+# (t-head.cn/ppu.schedule=true) OR advertising a SAIL model (t-head.cn/ppu_name
+# exists). Override the terms for your cluster, or set to null to disable the
+# affinity entirely (not recommended: the exporter would crashloop on
+# non-SAIL nodes).
+sailNodeAffinity:
+  requiredDuringSchedulingIgnoredDuringExecution:
+    nodeSelectorTerms:
+      - matchExpressions:
+          - key: t-head.cn/ppu.schedule
+            operator: In
+            values:
+              - "true"
+      - matchExpressions:
+          - key: t-head.cn/ppu_name
+            operator: Exists
+
+# Tolerations scoped to SAIL taint keys so the exporter runs on
+# tainted/dedicated SAIL nodes without blanket-tolerating unrelated taints.
+# The required SAIL node affinity above already keeps it off non-SAIL nodes.
+# Override with your cluster's SAIL taint keys, or use [{operator: Exists}] to
+# tolerate all taints on SAIL nodes (the device-plugin-for-sail default).
+tolerations:
+  - key: t-head.cn/ppu.schedule
+    operator: Exists
+
+# Runtime libraries: libhgml.so / libuki.so (SAIL SDK/driver) are
+# proprietary and NOT bundled in the published image. sdkHostPath mounts the
+# node's library directory read-only and sets LD_LIBRARY_PATH; it is required
+# unless your image already bundles the libraries (bundledInImage: true).
+runtimeLibraries:
+  # Node directory containing libhgml.so / libuki.so. Defaults to the
+  # conventional SAIL SDK install path; the directory must exist on
+  # every SAIL node (hostPath type: Directory). Override for your layout.
+  # Setting this to "" fails the render unless bundledInImage is true.
+  sdkHostPath: /usr/local/SAIL_SDK/targets/x86_64-linux/lib
+  sdkMountPath: /opt/ppu-sdk/lib
+  # Set to true ONLY when using a custom image that already contains
+  # libhgml.so / libuki.so; skips the sdkHostPath requirement and host mount.
+  bundledInImage: false
+  # Explicit LD_LIBRARY_PATH override. When set, it replaces the value computed
+  # from the mount paths above. Use it when the libraries live in nested
+  # subdirectories of the mounts (for example a SDK tree mounted at its original
+  # path so internal symlinks resolve).
+  ldLibraryPath: ""
+
+# Kubelet pod-resources socket (host path and in-container mount path).
+podResources:
+  hostPath: /var/lib/kubelet/pod-resources
+  mountPath: /var/lib/kubelet/pod-resources
+  socket: /var/lib/kubelet/pod-resources/kubelet.sock
+
+# Exporter configuration (env EXPORTER_*).
+exporter:
+  # Device-plugin resource name matched in pod-resources. Must match the plugin
+  # on the node (the open-source device-plugin-for-sail uses t-head.cn/ppu).
+  resourceName: t-head.cn/ppu
+  # Pod attribution also gates the pod-read ClusterRole/Binding and the
+  # service-account token automount: with mapping disabled the exporter never
+  # talks to the API server, so no pod-read RBAC is rendered and the token is
+  # not mounted. Accepts the same truthy values as the exporter (1/true/yes/on).
+  enablePodMapping: "true"
+  enableMIG: "true"
+  logLevel: info
+  # Listen address inside the container.
+  address: ":9400"
+
+# Mount the host /dev so the device-management library can reach the devices.
+# HGML issues ioctls on the SAIL device nodes, which requires write access to
+# the device nodes even though telemetry itself is read-only.
+mountHostDev: true
+
+service:
+  # Disabled by default: a ClusterIP Service load-balances each scrape across
+  # all exporter pods, which is wrong for a per-node exporter (every node must
+  # be scraped individually). Scrape the pods directly instead, e.g. with the
+  # Prometheus pod annotations shown under podAnnotations below.
+  enabled: false
+  # When enabled, render a headless Service (clusterIP: None, per-pod DNS)
+  # instead of a load-balanced ClusterIP VIP.
+  headless: false
+  port: 9400
+  annotations: {}
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# Example annotations for annotation-based Prometheus pod-level scraping:
+#   podAnnotations:
+#     prometheus.io/scrape: "true"
+#     prometheus.io/port: "9400"
+#     prometheus.io/path: /metrics
+podAnnotations: {}
+
+serviceAccount:
+  create: true
+  # Required when create=false: the name of an existing ServiceAccount. The
+  # chart never falls back to the namespace's "default" ServiceAccount.
+  name: ""

@@ -1,0 +1,24 @@
+device-exporter-for-sail
+Copyright 2026 Zhejiang Runhe Cloud Intelligence Technology Co., Ltd.
+
+This product includes software developed by third parties. Go dependencies
+are declared in go.mod and fetched at build time (they are not vendored in
+this repository); each module retains its original copyright notices and
+license terms — refer to the LICENSE and NOTICE files within each module for
+the applicable terms.
+
+Notable third-party Go dependencies:
+
+- github.com/flytiger-eco/go-hgml (Apache License 2.0): Go bindings for the
+  SAIL management library (libhgml.so), used for device telemetry,
+  identity, topology, profiling and MIG enumeration.
+
+At runtime the exporter loads proprietary native components that are NOT
+redistributed by this repository or its container image:
+
+- libhgml.so / libuki.so: the SAIL management libraries, distributed
+  with the SAIL SDK/driver installed on the node. Provide them at
+  runtime via a host mount (with LD_LIBRARY_PATH pointing at the mount) or
+  an authorized base image.
+
+See the "Runtime libraries" section of README.md for deployment details.

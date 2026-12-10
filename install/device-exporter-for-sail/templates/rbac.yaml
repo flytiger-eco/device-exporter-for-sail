@@ -1,0 +1,42 @@
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "device-exporter-for-sail.serviceAccountName" . }}
+  labels:
+    {{- include "device-exporter-for-sail.labels" . | nindent 4 }}
+{{- end }}
+{{- if eq (include "device-exporter-for-sail.podMappingEnabled" .) "true" }}
+---
+# Pod-read RBAC is only rendered when pod mapping is enabled: the exporter then
+# resolves pod UIDs through targeted, cached API "get" calls (the kubelet
+# pod-resources API does not carry UIDs) — never list/watch of all pods, so
+# API-server load stays minimal. With mapping disabled the exporter never
+# talks to the API server and needs no pod-read RBAC. The role is created even
+# when an existing ServiceAccount is reused.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "device-exporter-for-sail.clusterScopedName" . }}
+  labels:
+    {{- include "device-exporter-for-sail.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "device-exporter-for-sail.clusterScopedName" . }}
+  labels:
+    {{- include "device-exporter-for-sail.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "device-exporter-for-sail.clusterScopedName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "device-exporter-for-sail.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

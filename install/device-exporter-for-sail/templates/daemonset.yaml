@@ -1,0 +1,139 @@
+{{- if and (not .Values.runtimeLibraries.sdkHostPath) (ne (include "device-exporter-for-sail.bundledInImage" .) "true") }}
+{{- fail "runtimeLibraries.sdkHostPath is required: the published image does not bundle libhgml.so/libuki.so. Set runtimeLibraries.sdkHostPath to the node's SAIL SDK library directory (default /usr/local/SAIL_SDK/targets/x86_64-linux/lib), or set runtimeLibraries.bundledInImage=true when using an image that already contains the libraries." }}
+{{- end }}
+{{- if and .Values.runtimeLibraries.sdkHostPath (not (hasPrefix "/" .Values.runtimeLibraries.sdkHostPath)) }}
+{{- fail "runtimeLibraries.sdkHostPath must be an absolute path on the node (e.g. /usr/local/SAIL_SDK/targets/x86_64-linux/lib)" }}
+{{- end }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "device-exporter-for-sail.fullname" . }}
+  labels:
+    {{- include "device-exporter-for-sail.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "device-exporter-for-sail.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "device-exporter-for-sail.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "device-exporter-for-sail.serviceAccountName" . }}
+      # Only the pod-mapping UID resolver talks to the API server; do not mount
+      # a service-account token when pod mapping is disabled.
+      automountServiceAccountToken: {{ eq (include "device-exporter-for-sail.podMappingEnabled" .) "true" }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.sailNodeAffinity }}
+      affinity:
+        nodeAffinity:
+          {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: exporter
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            # Privileged is required for HGML device access: the management
+            # library opens the SAIL device nodes (/dev/alixpu*) and issues
+            # ioctls, and Kubernetes cannot express the needed device-cgroup
+            # allowlist without privileged (hostPath device mounts alone are
+            # denied by the container device cgroup). Aligned with
+            # device-plugin-for-sail. Dropping privileged (e.g. CDI injection
+            # of the exact device nodes) and runAsNonRoot both need hardware
+            # confirmation of the device-node set and permissions first.
+            privileged: true
+            # Telemetry is read-only and logs go to stderr; the exporter never
+            # writes to the container filesystem.
+            readOnlyRootFilesystem: true
+            # Defense in depth: privileged containers run seccomp-unconfined
+            # today; this takes effect if privileged is ever relaxed.
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: metrics
+              containerPort: 9400
+              protocol: TCP
+          env:
+            - name: EXPORTER_ADDRESS
+              value: {{ .Values.exporter.address | quote }}
+            - name: EXPORTER_RESOURCE_NAME
+              value: {{ .Values.exporter.resourceName | quote }}
+            - name: EXPORTER_ENABLE_POD_MAPPING
+              value: {{ .Values.exporter.enablePodMapping | quote }}
+            - name: EXPORTER_ENABLE_MIG
+              value: {{ .Values.exporter.enableMIG | quote }}
+            - name: EXPORTER_LOG_LEVEL
+              value: {{ .Values.exporter.logLevel | quote }}
+            - name: EXPORTER_POD_RESOURCES_SOCKET
+              value: {{ .Values.podResources.socket | quote }}
+            - name: EXPORTER_HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            {{- $ld := include "device-exporter-for-sail.ldLibraryPath" . }}
+            {{- if $ld }}
+            - name: LD_LIBRARY_PATH
+              value: {{ $ld | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: pod-resources
+              mountPath: {{ .Values.podResources.mountPath }}
+              readOnly: true
+            {{- if and .Values.runtimeLibraries.sdkHostPath (ne (include "device-exporter-for-sail.bundledInImage" .) "true") }}
+            - name: sdk-lib
+              mountPath: {{ required "runtimeLibraries.sdkMountPath must not be empty when runtimeLibraries.sdkHostPath is set" .Values.runtimeLibraries.sdkMountPath }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.mountHostDev }}
+            # HGML ioctls need write access to the device nodes; a read-only
+            # /dev mount would break device access.
+            - name: dev
+              mountPath: /dev
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: pod-resources
+          hostPath:
+            path: {{ .Values.podResources.hostPath }}
+            type: Directory
+        {{- if and .Values.runtimeLibraries.sdkHostPath (ne (include "device-exporter-for-sail.bundledInImage" .) "true") }}
+        - name: sdk-lib
+          hostPath:
+            path: {{ .Values.runtimeLibraries.sdkHostPath }}
+            type: Directory
+        {{- end }}
+        {{- if .Values.mountHostDev }}
+        - name: dev
+          hostPath:
+            path: /dev
+            type: Directory
+        {{- end }}
