@@ -97,7 +97,7 @@ hardware; they are only needed when the binary runs on a node.
 
 Release images are built and published to
 `ghcr.io/flytiger-eco/device-exporter-for-sail` by the release Docker workflow
-(version tags `vX.Y.Z` plus a `sha-<commit>` tag). The shipped Helm chart and
+(version tags `vX.Y.Z`; `edge-<commit>` for branch dispatches). The shipped Helm chart and
 standalone manifests pull **without registry credentials**, so the package must
 be publicly pullable.
 
@@ -113,31 +113,31 @@ The release workflow enforces this automatically: after pushing it fetches the
 manifest with an anonymous token and fails the run if the tag is not publicly
 pullable, so a release can never succeed while remaining undeployable.
 
-The workflow keeps **one image per commit**: the `sha-<commit>` tag is the
-canonical per-commit image and version tags are pointers to it. Before pushing
-it inspects **both** destinations (authenticated read, private packages
-included) and verifies a `linux/amd64` child/config plus the matching
-`org.opencontainers.image.revision` label:
+Published tags are **immutable**. Before pushing, the workflow inspects the
+destination tag (authenticated read, private packages included) and verifies a
+`linux/amd64` image whose `org.opencontainers.image.revision` label matches the
+checked-out commit:
 
-- no existing image for this commit -> build `linux/amd64` and publish both tags;
-- an existing compatible same-commit image -> **reuse its digest**: both tags are
-  (re)pointed at it with `buildx imagetools create`, without rebuilding. This
-  repairs a partial push (e.g. a missing `sha-` tag) and makes the first-release
-  visibility retry safe, and can never change the image digest;
-- a version tag built from a **different** commit, or an existing image with no
-  `linux/amd64` child -> rejected, unless the dispatch input `overwrite=true` is
-  set explicitly (then rebuild and replace). This keeps deployments pinned to a
-  version (with `imagePullPolicy: IfNotPresent`) from silently receiving different
-  code under the same tag.
+- tag absent -> build `linux/amd64` and publish;
+- tag present with the same revision -> **reuse it as-is** (no rebuild, no digest
+  change), which makes the first-release visibility retry safe: re-run the same
+  commit after making the package public;
+- tag present with a different revision, or no `linux/amd64` image -> rejected,
+  unless the dispatch input `overwrite=true` is set explicitly (then rebuild and
+  replace). This keeps deployments pinned to a version (with
+  `imagePullPolicy: IfNotPresent`) from silently receiving different code under
+  the same tag.
 
-A `sha-<commit>` (or `edge-<commit>`) input tag must match the checked-out commit.
-Dispatching on a branch with an empty `tag` publishes `edge-<commit>`. Publishes
-of the same commit are serialized by the concurrency group, so the shared
-`sha-<commit>` tag cannot race. `overwrite` applies to manual dispatches only; a
-tag push can never re-tag an existing version from a different commit (the org
-tag ruleset forbids tag updates). Concurrent dispatches of the *same* tag from
-*different* commits are best-effort (last writer wins); do not run them in
-parallel — the immutability guard rejects sequential cross-commit re-tags.
+Traceability is carried by the `org.opencontainers.image.revision` label. A
+`sha-<commit>` (or `edge-<commit>`) input tag must match the checked-out commit;
+dispatching on a branch with an empty `tag` publishes `edge-<commit>`. Each
+destination tag has its own concurrency lock, so distinct requested tags never
+displace one another and same-tag publishes serialize; build-only dry runs are
+isolated from publishes. `overwrite` applies to manual dispatches only; a tag
+push can never re-tag an existing version from a different commit (the org tag
+ruleset forbids tag updates). Concurrent dispatches of the same tag from
+different commits: the first successful publish wins; later same-tag runs from
+other commits are rejected unless `overwrite=true`. Do not run them in parallel.
 
 ## Quick start
 

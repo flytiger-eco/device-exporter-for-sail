@@ -4,12 +4,15 @@ name: Release Docker Image
 # it to GitHub Packages (ghcr.io) with the built-in GITHUB_TOKEN, mirroring the
 # device-plugin-for-sail / sglang-for-sail release-docker flow.
 #
-# Model: ONE image per commit. The sha-<commit> tag is the canonical per-commit
-# image; version tags are pointers to it. An existing compatible (linux/amd64,
-# same revision) image is NEVER rebuilt: missing tags are added to its existing
-# digest with `buildx imagetools create`, so retries repair partial pushes without
-# changing digests. A version tag built from a DIFFERENT commit, or an existing
-# image without a linux/amd64 child, is only replaced with overwrite=true.
+# Model: a published tag is immutable. Before pushing, the workflow inspects the
+# destination tag (authenticated read, private packages included) and verifies a
+# linux/amd64 image with the matching revision label:
+#   * tag absent                  -> build linux/amd64 and publish;
+#   * tag present, same revision  -> reuse it as-is (no rebuild, no digest change),
+#                                    which makes the first-release visibility retry safe;
+#   * tag present, other revision
+#     or no linux/amd64 image     -> rejected unless overwrite=true.
+# Traceability is carried by the org.opencontainers.image.revision label.
 #
 # Release paths:
 #   * workflow_dispatch (self-service): tag=vX.Y.Z, push=false for a build-only dry run.
@@ -31,20 +34,20 @@ on:
         type: boolean
         default: true
       overwrite:
-        description: 'Allow replacing an existing tag/image (different commit or incompatible platform)'
+        description: 'Allow replacing an existing tag (different revision or incompatible platform)'
         required: false
         type: boolean
         default: false
 
-# Serialize all publishes of the SAME commit (they share the sha-<commit> tag)
-# and keep build-only dry runs in a separate group so they never displace a
-# pending publish. cancel-in-progress:false never kills a running registry write.
+# One lock per destination tag so distinct requested tags never displace each
+# other's pending run, and same-tag publishes serialize. Build-only dry runs use
+# a separate mode suffix so they can never displace a pending publish.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.sha }}-${{ (inputs.push || github.event_name == 'push') && 'publish' || 'dry' }}
+  group: ${{ github.workflow }}-${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || format('edge-{0}', github.sha) }}-${{ (inputs.push || github.event_name == 'push') && 'publish' || 'dry' }}
   cancel-in-progress: false
 
-# packages: write lets docker/login-action push and lets the plan step read
-# existing manifests (write implies pull).
+# packages: write lets docker/login-action push and lets the plan step read the
+# existing manifest (write implies pull).
 permissions:
   contents: read
   packages: write
@@ -98,7 +101,6 @@ jobs:
             echo "image=ghcr.io/${owner_lc}/device-exporter-for-sail"
             echo "tag=${tag}"
             echo "sha=${full_sha}"
-            echo "sha_tag=sha-${full_sha}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Packages
@@ -108,17 +110,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Decide build vs reuse by inspecting BOTH destinations with an
-      # authenticated read (private packages included). Reuse only an image that
-      # has a linux/amd64 child/config AND the matching revision label; otherwise
-      # require overwrite=true. Read errors fail closed (never publish blind).
+      # Inspect the destination with an authenticated read (private packages
+      # included). Reuse only a linux/amd64 image whose revision label matches
+      # this checkout; a different revision or an incompatible platform requires
+      # overwrite=true. Read errors fail closed (never publish blind).
       - name: Plan build or reuse
         id: plan
         if: ${{ inputs.push || github.event_name == 'push' }}
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           TAG: ${{ steps.meta.outputs.tag }}
-          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
           SHA: ${{ steps.meta.outputs.sha }}
           OVERWRITE: ${{ inputs.overwrite && 'yes' || 'no' }}
           ACTOR: ${{ github.actor }}
@@ -126,9 +127,36 @@ jobs:
         run: |
           set -euo pipefail
           repo_path="${IMAGE#ghcr.io/}"
-          cat > "${RUNNER_TEMP:-/tmp}/inspect.py" <<'PY'
-          import hashlib, json, os, sys, urllib.request
-          token, repo, want_sha = os.environ["TOKEN"], os.environ["REPO"], os.environ["SHA"]
+          mf="${RUNNER_TEMP:-/tmp}/existing-manifest.json"
+          code=000
+          for attempt in 1 2 3; do
+            token=$(printf 'user="%s:%s"\n' "$ACTOR" "$GH_TOKEN" \
+              | curl -sf --max-time 30 -K - \
+                "https://ghcr.io/token?scope=repository:${repo_path}:pull&service=ghcr.io" \
+              | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])' 2>/dev/null) || token=''
+            if [ -n "$token" ]; then
+              code=$(printf 'header="Authorization: Bearer %s"\n' "$token" \
+                | curl -s --max-time 30 -K - -o "$mf" -w '%{http_code}' \
+                  -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json' \
+                  "https://ghcr.io/v2/${repo_path}/manifests/${TAG}") || code=000
+            else
+              code=000
+            fi
+            case "$code" in 200|404) break ;; esac
+            sleep 5
+          done
+          if [ "$code" = "404" ]; then
+            echo "tag ${TAG} does not exist yet; building"
+            echo "plan=build" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$code" != "200" ]; then
+            echo "::error::cannot inspect tag ${TAG} (HTTP $code); refusing to publish blind" >&2
+            exit 1
+          fi
+          if ! status=$(TOKEN="$token" REPO="$repo_path" SHA="$SHA" MF="$mf" python3 - <<'PY'
+          import json, os, urllib.request
+          token, repo, want = os.environ["TOKEN"], os.environ["REPO"], os.environ["SHA"]
           accept_m = ("application/vnd.oci.image.manifest.v1+json,"
                       "application/vnd.oci.image.index.v1+json,"
                       "application/vnd.docker.distribution.manifest.v2+json,"
@@ -141,9 +169,7 @@ jobs:
               req.add_unredirected_header("Authorization", "Bearer " + token)
               with urllib.request.urlopen(req, timeout=30) as r:
                   return json.load(r)
-          raw = open(sys.argv[1], "rb").read()
-          m = json.loads(raw)
-          digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+          m = json.load(open(os.environ["MF"]))
           mt = m.get("mediaType", "")
           if "index" in mt or "list" in mt:
               kids = m.get("manifests", [])
@@ -152,74 +178,33 @@ jobs:
                            and (k.get("platform") or {}).get("architecture") == "amd64"),
                           None)
               if pick is None:
-                  print("bad")   # no linux/amd64 child
-                  sys.exit(0)
+                  print("bad")
+                  raise SystemExit(0)
               m = get("https://ghcr.io/v2/%s/manifests/%s" % (repo, pick["digest"]), accept_m)
           c = get("https://ghcr.io/v2/%s/blobs/%s" % (repo, m["config"]["digest"]), accept_c)
           if c.get("os") != "linux" or c.get("architecture") != "amd64":
               print("bad")
-              sys.exit(0)
+              raise SystemExit(0)
           labels = (c.get("config") or {}).get("Labels") or {}
           rev = labels.get("org.opencontainers.image.revision") or ""
-          print(("ok " if rev == want_sha else "rev ") + digest)
+          print("ok" if rev == want else "rev")
           PY
-          inspect() {  # $1 = tag; sets STATUS / DIGEST
-            local mf="${RUNNER_TEMP:-/tmp}/mf-$1.json" code=000 token=''
-            for attempt in 1 2 3; do
-              token=$(printf 'user="%s:%s"\n' "$ACTOR" "$GH_TOKEN" \
-                | curl -sf --max-time 30 -K - \
-                  "https://ghcr.io/token?scope=repository:${repo_path}:pull&service=ghcr.io" \
-                | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])' 2>/dev/null) || token=''
-              if [ -n "$token" ]; then
-                code=$(printf 'header="Authorization: Bearer %s"\n' "$token" \
-                  | curl -s --max-time 30 -K - -o "$mf" -w '%{http_code}' \
-                    -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json' \
-                    "https://ghcr.io/v2/${repo_path}/manifests/$1") || code=000
-              else
-                code=000
-              fi
-              case "$code" in 200|404) break ;; esac
-              sleep 5
-            done
-            if [ "$code" = "404" ]; then STATUS=absent; DIGEST=''; return 0; fi
-            if [ "$code" != "200" ]; then
-              echo "::error::cannot inspect tag $1 (HTTP $code); refusing to publish blind" >&2
-              exit 1
-            fi
-            local out
-            if ! out=$(TOKEN="$token" REPO="$repo_path" SHA="$SHA" python3 "${RUNNER_TEMP:-/tmp}/inspect.py" "$mf"); then
-              echo "::error::failed to inspect tag $1 (registry read error or no platform manifest)" >&2
-              exit 1
-            fi
-            STATUS=${out%% *}; DIGEST=${out#* }
-            [ "$STATUS" = "$DIGEST" ] && DIGEST=''
-            return 0
-          }
-          inspect "$SHA_TAG"; s_status=$STATUS; s_digest=$DIGEST
-          inspect "$TAG";     p_status=$STATUS; p_digest=$DIGEST
-          if [ "$OVERWRITE" != "yes" ]; then
-            case "$p_status" in
-              rev) echo "::error::tag ${TAG} already exists built from a different commit; version tags are immutable (set overwrite=true to replace)" >&2; exit 1 ;;
-              bad) echo "::error::tag ${TAG} has no linux/amd64 image; set overwrite=true to replace" >&2; exit 1 ;;
-            esac
-            case "$s_status" in
-              rev|bad) echo "::error::sha tag ${SHA_TAG} is incompatible; set overwrite=true to replace" >&2; exit 1 ;;
-            esac
+          ); then
+            echo "::error::failed to inspect tag ${TAG} (registry read error or no platform manifest)" >&2
+            exit 1
+          fi
+          if [ "$status" = "ok" ] && [ "$OVERWRITE" != "yes" ]; then
+            echo "tag ${TAG} already built from this commit; reusing as-is (no rebuild)"
+            echo "plan=reuse" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           if [ "$OVERWRITE" = "yes" ]; then
-            echo "overwrite=true; rebuilding and replacing both tags"
-            echo "plan=build" >> "$GITHUB_OUTPUT"; exit 0
+            echo "overwrite=true; rebuilding and replacing tag ${TAG}"
+            echo "plan=build" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          if [ "$s_status" = "ok" ]; then
-            echo "reusing existing same-commit amd64 image ${s_digest}"
-            { echo "plan=reuse"; echo "digest=${s_digest}"; } >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [ "$p_status" = "ok" ]; then
-            echo "reusing existing same-commit amd64 image ${p_digest} (repairs missing sha tag)"
-            { echo "plan=reuse"; echo "digest=${p_digest}"; } >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "no existing image for this commit; building"
-          echo "plan=build" >> "$GITHUB_OUTPUT"
+          echo "::error::tag ${TAG} already exists (${status}); published tags are immutable. Re-run with overwrite=true only if you intend to replace it." >&2
+          exit 1
 
       - name: Build and push image
         if: ${{ steps.plan.outputs.plan != 'reuse' }}
@@ -232,72 +217,52 @@ jobs:
           provenance: false
           tags: |
             ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
-            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha_tag }}
           labels: |
             org.opencontainers.image.title=device-exporter-for-sail
             org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
 
-      # Reuse path: point BOTH tags at the existing digest without rebuilding, so
-      # a retry repairs a missing tag and can never change the image digest.
-      - name: Tag existing image (reuse)
-        if: ${{ (inputs.push || github.event_name == 'push') && steps.plan.outputs.plan == 'reuse' }}
-        env:
-          IMAGE: ${{ steps.meta.outputs.image }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
-          DIGEST: ${{ steps.plan.outputs.digest }}
-        run: |
-          set -euo pipefail
-          # --prefer-index=false keeps a single-manifest source byte-identical
-          # (default would rewrap it into a new index and change the digest).
-          docker buildx imagetools create --prefer-index=false -t "$IMAGE:$TAG" -t "$IMAGE:$SHA_TAG" "$IMAGE@$DIGEST"
-
-      # Fail the release if the published tags are not anonymously pullable (a
-      # new GHCR package can be private while shipped deployments have no creds).
-      - name: Verify images are anonymously pullable
+      # Fail the release if the published tag is not anonymously pullable (a new
+      # GHCR package can be private while shipped deployments have no creds).
+      - name: Verify image is anonymously pullable
         if: ${{ inputs.push || github.event_name == 'push' }}
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           TAG: ${{ steps.meta.outputs.tag }}
-          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
         run: |
           set -euo pipefail
           repo_path="${IMAGE#ghcr.io/}"
-          for t in "$TAG" "$SHA_TAG"; do
-            code=000
-            for attempt in 1 2 3; do
-              token=$(curl -sf --max-time 30 "https://ghcr.io/token?scope=repository:${repo_path}:pull&service=ghcr.io" \
-                | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])' 2>/dev/null) || token=''
-              if [ -n "$token" ]; then
-                code=$(printf 'header="Authorization: Bearer %s"\n' "$token" \
-                  | curl -s --max-time 30 -K - -o /dev/null -w '%{http_code}' \
-                    -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json' \
-                    "https://ghcr.io/v2/${repo_path}/manifests/${t}") || code=000
-              fi
-              [ "$code" = "200" ] && break
-              sleep 5
-            done
-            if [ "$code" != "200" ]; then
-              echo "::error::${IMAGE}:${t} is not anonymously pullable (HTTP $code). Make the GHCR package public (Package settings -> Change package visibility) and re-run." >&2
-              exit 1
+          code=000
+          for attempt in 1 2 3; do
+            token=$(curl -sf --max-time 30 "https://ghcr.io/token?scope=repository:${repo_path}:pull&service=ghcr.io" \
+              | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])' 2>/dev/null) || token=''
+            if [ -n "$token" ]; then
+              code=$(printf 'header="Authorization: Bearer %s"\n' "$token" \
+                | curl -s --max-time 30 -K - -o /dev/null -w '%{http_code}' \
+                  -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json' \
+                  "https://ghcr.io/v2/${repo_path}/manifests/${TAG}") || code=000
             fi
+            [ "$code" = "200" ] && break
+            sleep 5
           done
-          echo "anonymous pull OK for ${TAG} and ${SHA_TAG}"
+          if [ "$code" != "200" ]; then
+            echo "::error::${IMAGE}:${TAG} is not anonymously pullable (HTTP $code). Make the GHCR package public (Package settings -> Change package visibility) and re-run." >&2
+            exit 1
+          fi
+          echo "anonymous pull OK: ${IMAGE}:${TAG}"
 
       - name: Write image address to job summary
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           TAG: ${{ steps.meta.outputs.tag }}
-          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
           PUSHED: ${{ (inputs.push || github.event_name == 'push') && 'yes' || 'no' }}
           PLAN: ${{ steps.plan.outputs.plan }}
         run: |
           if [ "$PUSHED" != "yes" ]; then
             printf 'device-exporter image (build-only dry run, NOT pushed): `%s:%s`\n' "$IMAGE" "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
           elif [ "$PLAN" = "reuse" ]; then
-            printf 'device-exporter image (reused existing same-commit digest): `%s:%s` + `%s:%s`\n' "$IMAGE" "$TAG" "$IMAGE" "$SHA_TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+            printf 'device-exporter image (reused existing same-commit tag, NOT rebuilt): `%s:%s`\n' "$IMAGE" "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            printf 'device-exporter image: `%s:%s` + `%s:%s`\n' "$IMAGE" "$TAG" "$IMAGE" "$SHA_TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+            printf 'device-exporter image: `%s:%s`\n' "$IMAGE" "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
