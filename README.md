@@ -113,26 +113,31 @@ The release workflow enforces this automatically: after pushing it fetches the
 manifest with an anonymous token and fails the run if the tag is not publicly
 pullable, so a release can never succeed while remaining undeployable.
 
-Published tags are **immutable by default**. Before pushing, the workflow
-inspects any existing tag (authenticated read, private packages included) and
-compares its `org.opencontainers.image.revision` label with the checked-out
-commit:
+The workflow keeps **one image per commit**: the `sha-<commit>` tag is the
+canonical per-commit image and version tags are pointers to it. Before pushing
+it inspects **both** destinations (authenticated read, private packages
+included) and verifies a `linux/amd64` child/config plus the matching
+`org.opencontainers.image.revision` label:
 
-- tag absent -> build and publish;
-- tag already built from this same commit -> **reuse the existing image** (no
-  rebuild, so a retry can never swap in a different digest); this makes the
-  first-release visibility retry safe: re-run the same commit after making the
-  package public. Set `overwrite=true` to force a rebuild of a same-commit tag;
-- tag built from a **different** commit -> rejected, unless the dispatch input
-  `overwrite=true` is set explicitly. This keeps deployments pinned to a version
-  (with `imagePullPolicy: IfNotPresent`) from silently receiving different code
-  under the same tag.
+- no existing image for this commit -> build `linux/amd64` and publish both tags;
+- an existing compatible same-commit image -> **reuse its digest**: both tags are
+  (re)pointed at it with `buildx imagetools create`, without rebuilding. This
+  repairs a partial push (e.g. a missing `sha-` tag) and makes the first-release
+  visibility retry safe, and can never change the image digest;
+- a version tag built from a **different** commit, or an existing image with no
+  `linux/amd64` child -> rejected, unless the dispatch input `overwrite=true` is
+  set explicitly (then rebuild and replace). This keeps deployments pinned to a
+  version (with `imagePullPolicy: IfNotPresent`) from silently receiving different
+  code under the same tag.
 
-A `sha-<commit>` (or `edge-<commit>`) input tag must match the checked-out commit;
-whenever the workflow builds, it also publishes a `sha-<commit>` traceability tag
-for the built revision (a reuse-only retry publishes nothing new). Dispatching on a branch with an empty `tag` publishes `edge-<commit>`.
-`overwrite` applies to manual dispatches only; a tag push can never re-tag an
-existing version from a different commit (the org tag ruleset forbids tag updates).
+A `sha-<commit>` (or `edge-<commit>`) input tag must match the checked-out commit.
+Dispatching on a branch with an empty `tag` publishes `edge-<commit>`. Publishes
+of the same commit are serialized by the concurrency group, so the shared
+`sha-<commit>` tag cannot race. `overwrite` applies to manual dispatches only; a
+tag push can never re-tag an existing version from a different commit (the org
+tag ruleset forbids tag updates). Concurrent dispatches of the *same* tag from
+*different* commits are best-effort (last writer wins); do not run them in
+parallel — the immutability guard rejects sequential cross-commit re-tags.
 
 ## Quick start
 
