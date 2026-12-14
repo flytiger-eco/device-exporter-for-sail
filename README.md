@@ -93,6 +93,26 @@ The container must be able to load them at runtime. Two options:
 Building and testing the exporter requires neither these libraries nor SAIL
 hardware; they are only needed when the binary runs on a node.
 
+## Container image
+
+Release images are built and published to
+`ghcr.io/flytiger-eco/device-exporter-for-sail` by the release Docker workflow
+(version tags `vX.Y.Z` plus a `sha-<commit>` tag). The shipped Helm chart and
+standalone manifests pull **without registry credentials**, so the package must
+be publicly pullable.
+
+A newly created GHCR package can default to private. On the **first release**,
+make the package public (Package settings -> Change package visibility) and
+confirm an unauthenticated pull:
+
+```sh
+docker pull ghcr.io/flytiger-eco/device-exporter-for-sail:v0.1.0
+```
+
+The release workflow enforces this automatically: after pushing it fetches the
+manifest with an anonymous token and fails the run if the tag is not publicly
+pullable, so a release can never succeed while remaining undeployable.
+
 ## Quick start
 
 Install via Helm (creates the RBAC and the DaemonSet):

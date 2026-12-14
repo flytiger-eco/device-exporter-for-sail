@@ -31,10 +31,12 @@ on:
 
 # Queue publishes instead of cancelling a run that may already have written to
 # the registry; a half-pushed tag set is worse than waiting. Key the group on the
-# requested destination tag so a tag push and a dispatch for the same version
-# share one lock, while distinct requested versions never displace each other.
+# EFFECTIVE destination tag (explicit input, else tag ref name, else the edge tag
+# this run will actually publish) so every run writing the same image tag shares
+# one lock, and append the publish/dry mode so build-only runs can never displace
+# a pending real publish of the same tag.
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+  group: ${{ github.workflow }}-${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || format('edge-{0}', github.sha) }}-${{ (inputs.push || github.event_name == 'push') && 'publish' || 'dry' }}
   cancel-in-progress: false
 
 # packages: write lets docker/login-action push the image to ghcr.io.
@@ -68,13 +70,13 @@ jobs:
           # ghcr.io image paths must be lowercase.
           owner_lc=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
           full_sha=$(git rev-parse HEAD)
-          short_sha=${full_sha:0:7}
           if [ -n "$INPUT_TAG" ]; then
             tag=$INPUT_TAG
           elif [ "$REF_TYPE" = "tag" ]; then
             tag=$REF_NAME
           else
-            tag="edge-${short_sha}"
+            # Must match the concurrency group's edge key (full SHA).
+            tag="edge-${full_sha}"
           fi
           tag_re='^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'
           if [[ ! "$tag" =~ $tag_re ]]; then
@@ -114,10 +116,48 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
 
-      - name: Write image address to job summary
+      # A newly created GHCR package can be private while the shipped Helm and
+      # standalone deployments supply no pull credentials. Fail the release if
+      # the published tag is not anonymously pullable so a release can never be
+      # "successful yet undeployable"; see README "Container image" for the
+      # first-release visibility step.
+      - name: Verify image is anonymously pullable
+        if: ${{ inputs.push || github.event_name == 'push' }}
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          printf 'device-exporter image: `%s:%s`\n' "$IMAGE" "$TAG" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          repo_path="${IMAGE#ghcr.io/}"
+          code=000
+          for attempt in 1 2 3; do
+            token=$(curl -sf --max-time 30 "https://ghcr.io/token?scope=repository:${repo_path}:pull&service=ghcr.io" \
+              | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])') || token=''
+            if [ -n "$token" ]; then
+              code=$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' \
+                -H "Authorization: Bearer $token" \
+                -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json' \
+                "https://ghcr.io/v2/${repo_path}/manifests/${TAG}") || code=000
+            fi
+            [ "$code" = "200" ] && break
+            sleep 5
+          done
+          if [ "$code" != "200" ]; then
+            echo "::error::${IMAGE}:${TAG} is not anonymously pullable (HTTP $code). Make the GHCR package public (Package settings -> Change package visibility) and re-run; shipped deployments supply no pull credentials." >&2
+            exit 1
+          fi
+          echo "anonymous pull OK: ${IMAGE}:${TAG}"
+
+      - name: Write image address to job summary
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PUSHED: ${{ (inputs.push || github.event_name == 'push') && 'yes' || 'no' }}
+        run: |
+          if [ "$PUSHED" = "yes" ]; then
+            printf 'device-exporter image: `%s:%s`\n' "$IMAGE" "$TAG" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'device-exporter image (build-only dry run, NOT pushed): `%s:%s`\n' "$IMAGE" "$TAG" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

@@ -65,7 +65,12 @@ jobs:
                   # root-relative, absolute) to one canonical absolute URL via
                   # urljoin against the PR URL, then apply a single validation
                   # path - no per-form branches.
-                  href = urljoin(base, href)
+                  try:
+                      href = urljoin(base, href)
+                  except ValueError:
+                      # Malformed anchor (e.g. bad IPv6 literal): skip it, do
+                      # not abort the whole parse when valid links exist.
+                      return
                   if not re.match(r'(?i)^https?://', href):
                       return
                   try:
@@ -95,6 +100,12 @@ jobs:
               if r not in seen:
                   seen.add(r)
                   out.append(r)
+          # The PR body is attacker-controlled: bound the number of distinct
+          # references so a fork PR cannot exhaust the token's API quota.
+          MAX_REFS = 20
+          if len(out) > MAX_REFS:
+              sys.stderr.write("too many issue references (%d > %d)\n" % (len(out), MAX_REFS))
+              sys.exit(1)
           print("\n".join("\t".join(r) for r in out))
           PY
           refs=$(python3 "$parse_py" "${RUNNER_TEMP:-/tmp}/pr-body.html")
