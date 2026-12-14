@@ -30,9 +30,11 @@ on:
         default: true
 
 # Queue publishes instead of cancelling a run that may already have written to
-# the registry; a half-pushed tag set is worse than waiting.
+# the registry; a half-pushed tag set is worse than waiting. Key the group on the
+# requested destination tag so a tag push and a dispatch for the same version
+# share one lock, while distinct requested versions never displace each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 # packages: write lets docker/login-action push the image to ghcr.io.

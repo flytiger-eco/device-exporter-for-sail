@@ -4,8 +4,8 @@
 # HTML comments, link labels/titles, reference definitions and raw HTML are
 # classified exactly as GitHub renders them - no local Markdown heuristics.
 # Rendered issue anchors are extracted with the stdlib HTML parser, normalized
-# (protocol-relative / scheme / host / path), deduped, and each resolved through
-# the GitHub API; it must be an existing issue, not a pull request. PR-body text
+# (relative / protocol-relative / scheme / host / path, resolved against the PR
+# URL), deduped, and each resolved through the GitHub API; it must be an existing issue, not a pull request. PR-body text
 # is passed only as a single argv / env value, never interpolated into a script.
 name: PR Issue Link Check
 
@@ -40,13 +40,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           parse_py=$(mktemp)
           cat > "$parse_py" <<'PY'
           import os, re, sys
           from html.parser import HTMLParser
-          from urllib.parse import urlsplit
+          from urllib.parse import urljoin, urlsplit
+          # Resolve every href (relative, protocol-relative, root-relative or
+          # absolute) against the PR page URL, exactly as GitHub renders it.
+          base = "https://github.com/%s/pull/%s" % (
+              os.environ["REPO"], os.environ["PR_NUMBER"])
           ISSUE = re.compile(r'^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([0-9]+)/?$', re.I)
           class Anchors(HTMLParser):
               def __init__(self):
@@ -56,13 +61,11 @@ jobs:
                   if tag != "a":
                       return
                   href = (dict(attrs).get("href") or "").strip()
-                  # Normalize EVERY href form (absolute, protocol-relative,
-                  # root-relative, schemeless) to one canonical absolute URL,
-                  # then apply a single validation path - no per-form branches.
-                  if href.startswith("//"):
-                      href = "https:" + href
-                  elif href.startswith("/"):
-                      href = "https://github.com" + href
+                  # Normalize EVERY href form (relative, protocol-relative,
+                  # root-relative, absolute) to one canonical absolute URL via
+                  # urljoin against the PR URL, then apply a single validation
+                  # path - no per-form branches.
+                  href = urljoin(base, href)
                   if not re.match(r'(?i)^https?://', href):
                       return
                   try:
