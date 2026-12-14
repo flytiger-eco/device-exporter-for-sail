@@ -118,17 +118,19 @@ inspects any existing tag (authenticated read, private packages included) and
 compares its `org.opencontainers.image.revision` label with the checked-out
 commit:
 
-- tag absent, or already built from this same commit -> publish (this makes the
+- tag absent -> build and publish;
+- tag already built from this same commit -> **reuse the existing image** (no
+  rebuild, so a retry can never swap in a different digest); this makes the
   first-release visibility retry safe: re-run the same commit after making the
-  package public);
+  package public. Set `overwrite=true` to force a rebuild of a same-commit tag;
 - tag built from a **different** commit -> rejected, unless the dispatch input
   `overwrite=true` is set explicitly. This keeps deployments pinned to a version
   (with `imagePullPolicy: IfNotPresent`) from silently receiving different code
   under the same tag.
 
 A `sha-<commit>` (or `edge-<commit>`) input tag must match the checked-out commit;
-the workflow also always publishes a `sha-<commit>` traceability tag for the built
-revision. Dispatching on a branch with an empty `tag` publishes `edge-<commit>`.
+whenever the workflow builds, it also publishes a `sha-<commit>` traceability tag
+for the built revision (a reuse-only retry publishes nothing new). Dispatching on a branch with an empty `tag` publishes `edge-<commit>`.
 `overwrite` applies to manual dispatches only; a tag push can never re-tag an
 existing version from a different commit (the org tag ruleset forbids tag updates).
 
