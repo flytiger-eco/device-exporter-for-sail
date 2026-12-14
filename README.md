@@ -113,6 +113,25 @@ The release workflow enforces this automatically: after pushing it fetches the
 manifest with an anonymous token and fails the run if the tag is not publicly
 pullable, so a release can never succeed while remaining undeployable.
 
+Published tags are **immutable by default**. Before pushing, the workflow
+inspects any existing tag (authenticated read, private packages included) and
+compares its `org.opencontainers.image.revision` label with the checked-out
+commit:
+
+- tag absent, or already built from this same commit -> publish (this makes the
+  first-release visibility retry safe: re-run the same commit after making the
+  package public);
+- tag built from a **different** commit -> rejected, unless the dispatch input
+  `overwrite=true` is set explicitly. This keeps deployments pinned to a version
+  (with `imagePullPolicy: IfNotPresent`) from silently receiving different code
+  under the same tag.
+
+A `sha-<commit>` (or `edge-<commit>`) input tag must match the checked-out commit;
+the workflow also always publishes a `sha-<commit>` traceability tag for the built
+revision. Dispatching on a branch with an empty `tag` publishes `edge-<commit>`.
+`overwrite` applies to manual dispatches only; a tag push can never re-tag an
+existing version from a different commit (the org tag ruleset forbids tag updates).
+
 ## Quick start
 
 Install via Helm (creates the RBAC and the DaemonSet):

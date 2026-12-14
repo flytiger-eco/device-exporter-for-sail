@@ -12,6 +12,12 @@ name: Release Docker Image
 #   * push.tags v* (org-maintainer only): creating protected release tags is
 #     restricted by the org tag ruleset, so this trigger is initiated by an
 #     authorized maintainer, not by arbitrary contributors.
+#
+# Published version tags are immutable by default: a tag already built from a
+# different commit is rejected unless overwrite=true (dispatch only). Re-publishing
+# the SAME commit (e.g. retrying after the first-release visibility fix) is always
+# allowed. sha-<commit> and edge-<commit> input tags must match the checked-out
+# commit. An empty tag on a branch dispatch publishes edge-<commit>.
 on:
   push:
     tags:
@@ -28,6 +34,11 @@ on:
         required: false
         type: boolean
         default: true
+      overwrite:
+        description: 'Allow replacing an existing tag that was built from a different commit'
+        required: false
+        type: boolean
+        default: false
 
 # Queue publishes instead of cancelling a run that may already have written to
 # the registry; a half-pushed tag set is worse than waiting. Key the group on the
@@ -39,7 +50,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || format('edge-{0}', github.sha) }}-${{ (inputs.push || github.event_name == 'push') && 'publish' || 'dry' }}
   cancel-in-progress: false
 
-# packages: write lets docker/login-action push the image to ghcr.io.
+# packages: write lets docker/login-action push the image to ghcr.io and lets the
+# tag-protection step read existing manifests (write implies pull).
 permissions:
   contents: read
   packages: write
@@ -51,6 +63,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # Pin the checkout to the trigger commit so the meta step, the sha-/edge-
+          # guards and the concurrency key all describe the same revision.
+          ref: ${{ github.sha }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -83,6 +99,22 @@ jobs:
             echo "::error::invalid image tag; must match ${tag_re}" >&2
             exit 1
           fi
+          # sha-/edge- tags are traceability metadata: they must describe THIS
+          # checkout, never overwrite another commit's tag.
+          case "$tag" in
+            sha-*)
+              if [ "$tag" != "sha-${full_sha}" ]; then
+                echo "::error::sha- tag must match the checked-out commit (sha-${full_sha})" >&2
+                exit 1
+              fi
+              ;;
+            edge-*)
+              if [ "$tag" != "edge-${full_sha}" ]; then
+                echo "::error::edge- tag must match the checked-out commit (edge-${full_sha})" >&2
+                exit 1
+              fi
+              ;;
+          esac
           {
             echo "image=ghcr.io/${owner_lc}/device-exporter-for-sail"
             echo "tag=${tag}"
@@ -95,6 +127,92 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Version tags are immutable by default so deployments pinned to a tag
+      # (imagePullPolicy IfNotPresent) can never silently receive different code
+      # under the same version. Inspect the existing tag with an AUTHENTICATED
+      # read (private packages included) and compare its revision label to this
+      # checkout: same commit => idempotent re-publish (first-release retry);
+      # different commit => require explicit overwrite=true.
+      - name: Protect existing image tags
+        if: ${{ inputs.push || github.event_name == 'push' }}
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHA: ${{ steps.meta.outputs.sha }}
+          OVERWRITE: ${{ inputs.overwrite && 'yes' || 'no' }}
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo_path="${IMAGE#ghcr.io/}"
+          mf="${RUNNER_TEMP:-/tmp}/existing-manifest.json"
+          code=000
+          for attempt in 1 2 3; do
+            # Credentials via curl config on stdin, never in argv.
+            token=$(printf 'user="%s:%s"\n' "$ACTOR" "$GH_TOKEN" \
+              | curl -sf --max-time 30 -K - \
+                "https://ghcr.io/token?scope=repository:${repo_path}:pull&service=ghcr.io" \
+              | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])' 2>/dev/null) || token=''
+            if [ -n "$token" ]; then
+              code=$(curl -s --max-time 30 -o "$mf" -w '%{http_code}' \
+                -H "Authorization: Bearer $token" \
+                -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json' \
+                "https://ghcr.io/v2/${repo_path}/manifests/${TAG}") || code=000
+            else
+              code=000
+            fi
+            case "$code" in 200|404) break ;; esac
+            sleep 5
+          done
+          if [ "$code" = "404" ]; then
+            echo "tag ${TAG} does not exist yet; publishing"
+            exit 0
+          fi
+          if [ "$code" != "200" ]; then
+            echo "::error::cannot inspect existing tag ${TAG} (HTTP $code); refusing to publish blind" >&2
+            exit 1
+          fi
+          rev=$(TOKEN="$token" REPO_PATH="$repo_path" MF="$mf" python3 - <<'PY'
+          import json, os, urllib.request
+          token, repo = os.environ["TOKEN"], os.environ["REPO_PATH"]
+          accept_m = ("application/vnd.oci.image.manifest.v1+json,"
+                      "application/vnd.docker.distribution.manifest.v2+json")
+          accept_c = ("application/vnd.oci.image.config.v1+json,"
+                      "application/vnd.docker.container.image.v1+json")
+          def get(url, accept):
+              req = urllib.request.Request(url, headers={
+                  "Authorization": "Bearer " + token, "Accept": accept})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.load(r)
+          m = json.load(open(os.environ["MF"]))
+          mt = m.get("mediaType", "")
+          if "index" in mt or "list" in mt:
+              kids = m.get("manifests", [])
+              pick = next((k for k in kids
+                           if k.get("platform", {}).get("os") == "linux"
+                           and k.get("platform", {}).get("architecture") == "amd64"),
+                          kids[0] if kids else None)
+              if pick is None:
+                  raise SystemExit(1)
+              m = get("https://ghcr.io/v2/%s/manifests/%s"
+                      % (repo, pick["digest"]), accept_m)
+          c = get("https://ghcr.io/v2/%s/blobs/%s"
+                  % (repo, m["config"]["digest"]), accept_c)
+          print(c.get("config", {}).get("Labels", {})
+                .get("org.opencontainers.image.revision", ""))
+          PY
+          ) || rev=''
+          if [ "$rev" = "$SHA" ]; then
+            echo "tag ${TAG} already built from this commit; idempotent re-publish"
+            exit 0
+          fi
+          if [ "$OVERWRITE" = "yes" ]; then
+            echo "overwrite=true; replacing tag ${TAG} (previously ${rev:-unknown})"
+            exit 0
+          fi
+          echo "::error::tag ${TAG} already exists built from ${rev:-unknown}; version tags are immutable by default. Re-run with overwrite=true only if you intend to replace it." >&2
+          exit 1
 
       - name: Build and push image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
@@ -132,7 +250,7 @@ jobs:
           code=000
           for attempt in 1 2 3; do
             token=$(curl -sf --max-time 30 "https://ghcr.io/token?scope=repository:${repo_path}:pull&service=ghcr.io" \
-              | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])') || token=''
+              | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])' 2>/dev/null) || token=''
             if [ -n "$token" ]; then
               code=$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' \
                 -H "Authorization: Bearer $token" \
@@ -152,12 +270,17 @@ jobs:
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           TAG: ${{ steps.meta.outputs.tag }}
+          SHA: ${{ steps.meta.outputs.sha }}
           PUSHED: ${{ (inputs.push || github.event_name == 'push') && 'yes' || 'no' }}
         run: |
           if [ "$PUSHED" = "yes" ]; then
             printf 'device-exporter image: `%s:%s`\n' "$IMAGE" "$TAG" \
               | tee -a "$GITHUB_STEP_SUMMARY"
+            printf 'traceability tag: `%s:sha-%s`\n' "$IMAGE" "$SHA" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
           else
             printf 'device-exporter image (build-only dry run, NOT pushed): `%s:%s`\n' "$IMAGE" "$TAG" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            printf 'traceability tag (NOT pushed): `%s:sha-%s`\n' "$IMAGE" "$SHA" \
               | tee -a "$GITHUB_STEP_SUMMARY"
           fi
