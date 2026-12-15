@@ -6,7 +6,8 @@
 # Rendered issue anchors are extracted with the stdlib HTML parser, normalized
 # (relative / protocol-relative / scheme / host / path, resolved against the PR
 # URL), deduped, and each resolved through the GitHub API; it must be an existing issue, not a pull request. PR-body text
-# is passed only as a single argv / env value, never interpolated into a script.
+# is streamed via stdin from the event payload file; never interpolated into a
+# script nor placed in an environment entry.
 name: PR Issue Link Check
 
 on:
@@ -30,11 +31,14 @@ jobs:
       - name: Render PR body with GitHub GFM
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_BODY: ${{ github.event.pull_request.body }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh api markdown -f text="$PR_BODY" -f mode=gfm -f context="$REPO" \
+          # Read the body from the event payload file and stream it via stdin: a
+          # valid body (<=65536 chars) can exceed the ~128KiB per-env-entry limit
+          # and would otherwise prevent this required check from starting.
+          jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" \
+            | gh api markdown -F text=@- -f mode=gfm -f context="$REPO" \
             > "${RUNNER_TEMP:-/tmp}/pr-body.html"
       - name: Require a linked tracking issue (not a PR reference)
         env:
