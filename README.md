@@ -93,6 +93,52 @@ The container must be able to load them at runtime. Two options:
 Building and testing the exporter requires neither these libraries nor SAIL
 hardware; they are only needed when the binary runs on a node.
 
+## Container image
+
+Release images are built and published to
+`ghcr.io/flytiger-eco/device-exporter-for-sail` by the release Docker workflow
+(version tags `vX.Y.Z`; `edge-<commit>` for branch dispatches). The shipped Helm chart and
+standalone manifests pull **without registry credentials**, so the package must
+be publicly pullable.
+
+A newly created GHCR package can default to private. On the **first release**,
+make the package public (Package settings -> Change package visibility) and
+confirm an unauthenticated pull:
+
+```sh
+docker pull ghcr.io/flytiger-eco/device-exporter-for-sail:v0.1.0
+```
+
+The release workflow enforces this automatically: after pushing it fetches the
+manifest with an anonymous token and fails the run if the tag is not publicly
+pullable, so a release can never succeed while remaining undeployable.
+
+Published tags are **immutable**. Before pushing, the workflow inspects the
+destination tag (authenticated read, private packages included) and verifies a
+`linux/amd64` image whose `org.opencontainers.image.revision` label matches the
+checked-out commit:
+
+- tag absent -> build `linux/amd64` and publish;
+- tag present with the same revision -> **reuse it as-is** (no rebuild, no digest
+  change), which makes the first-release visibility retry safe: re-run the same
+  commit after making the package public;
+- tag present with a different revision, or no `linux/amd64` image -> rejected,
+  unless the dispatch input `overwrite=true` is set explicitly (then rebuild and
+  replace). This keeps deployments pinned to a version (with
+  `imagePullPolicy: IfNotPresent`) from silently receiving different code under
+  the same tag.
+
+Traceability is carried by the `org.opencontainers.image.revision` label. A
+`sha-<commit>` (or `edge-<commit>`) input tag must match the checked-out commit;
+dispatching on a branch with an empty `tag` publishes `edge-<commit>`. Each
+destination tag has its own concurrency lock, so distinct requested tags never
+displace one another and same-tag publishes serialize; build-only dry runs are
+isolated from publishes. `overwrite` applies to manual dispatches only; a tag
+push can never re-tag an existing version from a different commit (the org tag
+ruleset forbids tag updates). Concurrent dispatches of the same tag from
+different commits: the first successful publish wins; later same-tag runs from
+other commits are rejected unless `overwrite=true`. Do not run them in parallel.
+
 ## Quick start
 
 Install via Helm (creates the RBAC and the DaemonSet):

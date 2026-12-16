@@ -1,0 +1,139 @@
+# Org-required gate: every pull request must link an existing tracking ISSUE.
+# Source of truth for "what renders as a link" is GitHub's own GFM renderer
+# (/markdown, mode=gfm, context=this repo), so autolinks, code spans/blocks,
+# HTML comments, link labels/titles, reference definitions and raw HTML are
+# classified exactly as GitHub renders them - no local Markdown heuristics.
+# Rendered issue anchors are extracted with the stdlib HTML parser, normalized
+# (relative / protocol-relative / scheme / host / path, resolved against the PR
+# URL), deduped, and each resolved through the GitHub API; it must be an existing issue, not a pull request. PR-body text
+# is streamed via stdin from the event payload file; never interpolated into a
+# script nor placed in an environment entry.
+name: PR Issue Link Check
+
+on:
+  # pull_request_target runs the BASE-branch workflow, so a PR cannot
+  # replace this required check with a no-op. The job only reads the PR body
+  # as data (render API) and never checks out or executes PR code.
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  pr-issue-link:
+    name: PR Issue Link Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Render PR body with GitHub GFM
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Read the body from the event payload file and stream it via stdin: a
+          # valid body (<=65536 chars) can exceed the ~128KiB per-env-entry limit
+          # and would otherwise prevent this required check from starting.
+          jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" \
+            | gh api markdown -F text=@- -f mode=gfm -f context="$REPO" \
+            > "${RUNNER_TEMP:-/tmp}/pr-body.html"
+      - name: Require a linked tracking issue (not a PR reference)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          parse_py=$(mktemp)
+          cat > "$parse_py" <<'PY'
+          import os, re, sys
+          from html.parser import HTMLParser
+          from urllib.parse import urljoin, urlsplit
+          # Resolve every href (relative, protocol-relative, root-relative or
+          # absolute) against the PR page URL, exactly as GitHub renders it.
+          base = "https://github.com/%s/pull/%s" % (
+              os.environ["REPO"], os.environ["PR_NUMBER"])
+          ISSUE = re.compile(r'^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([0-9]+)/?$', re.I)
+          class Anchors(HTMLParser):
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.refs = []
+              def handle_starttag(self, tag, attrs):
+                  if tag != "a":
+                      return
+                  href = (dict(attrs).get("href") or "").strip()
+                  # Normalize EVERY href form (relative, protocol-relative,
+                  # root-relative, absolute) to one canonical absolute URL via
+                  # urljoin against the PR URL, then apply a single validation
+                  # path - no per-form branches.
+                  try:
+                      href = urljoin(base, href)
+                  except ValueError:
+                      # Malformed anchor (e.g. bad IPv6 literal): skip it, do
+                      # not abort the whole parse when valid links exist.
+                      return
+                  if not re.match(r'(?i)^https?://', href):
+                      return
+                  try:
+                      p = urlsplit(href)
+                  except ValueError:
+                      return
+                  if p.username or p.password:
+                      return
+                  if (p.hostname or "").lower() not in ("github.com", "www.github.com"):
+                      return
+                  try:
+                      port = p.port
+                  except ValueError:
+                      return
+                  default_port = 443 if p.scheme.lower() == "https" else 80
+                  if port not in (None, default_port):
+                      return
+                  m = ISSUE.match(p.path)
+                  if m:
+                      self.refs.append((m.group(1), m.group(2), m.group(3)))
+          parser = Anchors()
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              parser.feed(fh.read())
+          seen = set()
+          out = []
+          for r in parser.refs:
+              if r not in seen:
+                  seen.add(r)
+                  out.append(r)
+          # The PR body is attacker-controlled: bound the number of distinct
+          # references so a fork PR cannot exhaust the token's API quota.
+          MAX_REFS = 20
+          if len(out) > MAX_REFS:
+              sys.stderr.write("too many issue references (%d > %d)\n" % (len(out), MAX_REFS))
+              sys.exit(1)
+          print("\n".join("\t".join(r) for r in out))
+          PY
+          refs=$(python3 "$parse_py" "${RUNNER_TEMP:-/tmp}/pr-body.html")
+          rm -f "$parse_py"
+          if [ -z "$refs" ]; then
+            echo "::error::PR body must link a tracking issue (e.g. 'Fixes #123')."
+            exit 1
+          fi
+          ok=0
+          while IFS=$'\t' read -r owner repo n; do
+            [ -n "$owner" ] || continue
+            if resp=$(gh api "repos/$owner/$repo/issues/$n" 2>/dev/null); then
+              if printf '%s' "$resp" \
+                | jq -e 'has("number") and has("title") and (has("pull_request")|not)' \
+                >/dev/null 2>&1; then
+                ok=1
+                echo "linked tracking issue $owner/$repo#$n"
+                break
+              fi
+            fi
+          done <<REFS
+          $refs
+          REFS
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::No existing tracking issue linked (PR references do not count)."
+            exit 1
+          fi
