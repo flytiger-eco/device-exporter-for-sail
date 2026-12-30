@@ -21,24 +21,13 @@ nodeSelector: {}
 # global.nodeSelector / global.nodeAffinity placement values entirely.
 ignoreGlobalNodePlacement: false
 
-# Required SAIL node affinity (a nodeAffinity object). The exporter exits when
-# it finds no SAIL devices, so it must only schedule on SAIL nodes. The default
-# matches device-plugin-for-sail: nodes labeled for SAIL scheduling
-# (t-head.cn/ppu.schedule=true) OR advertising a SAIL model (t-head.cn/ppu_name
-# exists). Override the terms for your cluster, or set to null to disable the
-# affinity entirely (not recommended: the exporter would crashloop on
-# non-SAIL nodes).
-sailNodeAffinity:
-  requiredDuringSchedulingIgnoredDuringExecution:
-    nodeSelectorTerms:
-      - matchExpressions:
-          - key: t-head.cn/ppu.schedule
-            operator: In
-            values:
-              - "true"
-      - matchExpressions:
-          - key: t-head.cn/ppu_name
-            operator: Exists
+# SAIL node affinity (a nodeAffinity object). The exporter exits when it finds
+# no SAIL devices, so it must only schedule on SAIL nodes. Empty by default:
+# the chart ships placement-neutral and the deploying side (e.g. the
+# sail-infra-stack bundle) supplies the terms for your cluster.
+# Empty by default: the chart ships placement-neutral. The deploying side
+# (e.g. the sail-infra-stack bundle) supplies the SAIL node constraints.
+sailNodeAffinity: {}
 
 # Tolerations scoped to SAIL taint keys so the exporter runs on
 # tainted/dedicated SAIL nodes without blanket-tolerating unrelated taints.
