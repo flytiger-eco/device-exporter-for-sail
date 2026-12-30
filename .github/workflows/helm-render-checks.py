@@ -366,6 +366,36 @@ check(
     'run.sh: exec forwards "$@" to the exporter',
 )
 
+print("== stack placement guards ==")
+assert_sail_scheduling(render_ok("stackdefault"), "stackdefault")
+_g = ["global.nodeAffinity.matchExpressions[0].key=stack-tier",
+      "global.nodeAffinity.matchExpressions[0].operator=In",
+      "global.nodeAffinity.matchExpressions[0].values[0]=ai"]
+docs = render_ok("stackglobal", sets=["global.nodeSelector.stack-tier=ai"] + _g)
+spec = pod_spec(docs)
+check(spec.get("nodeSelector", {}).get("stack-tier") == "ai",
+      "stackglobal: global nodeSelector merged")
+_keys = {e["key"] for t in spec.get("affinity", {}).get("nodeAffinity", {})
+         .get("requiredDuringSchedulingIgnoredDuringExecution", {})
+         .get("nodeSelectorTerms", []) for e in t.get("matchExpressions", [])}
+check("stack-tier" in _keys and "t-head.cn/ppu.schedule" in _keys,
+      "stackglobal: global exprs AND-ed with builtin SAIL terms")
+docs = render_ok("stackoptout", sets=["ignoreGlobalNodePlacement=true",
+                                      "global.nodeSelector.stack-tier=ai"])
+check("stack-tier" not in pod_spec(docs).get("nodeSelector", {}),
+      "stackoptout: globals ignored")
+docs = render_ok("stackstrfalse", string_sets=["ignoreGlobalNodePlacement=false"],
+                 sets=["global.nodeSelector.stack-tier=ai"])
+check(pod_spec(docs).get("nodeSelector", {}).get("stack-tier") == "ai",
+      "stackstrfalse: string false still applies globals")
+docs = render_ok("stackclobber", sets=_g + [
+    "sailNodeAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].weight=1",
+    "sailNodeAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].preference.matchExpressions[0].key=k",
+    "sailNodeAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].preference.matchExpressions[0].operator=Exists"])
+_na = pod_spec(docs).get("affinity", {}).get("nodeAffinity", {})
+check(bool(_na.get("preferredDuringSchedulingIgnoredDuringExecution")),
+      "stackclobber: local preferred affinity preserved when globals add required terms")
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} assertion(s) FAILED:")

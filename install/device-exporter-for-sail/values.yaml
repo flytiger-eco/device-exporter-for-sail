@@ -17,13 +17,16 @@ imagePullSecrets: []
 #     kubernetes.io/hostname: node-1
 nodeSelector: {}
 
-# Required SAIL node affinity (a nodeAffinity object). The exporter exits when
-# it finds no SAIL devices, so it must only schedule on SAIL nodes. The default
-# matches device-plugin-for-sail: nodes labeled for SAIL scheduling
-# (t-head.cn/ppu.schedule=true) OR advertising a SAIL model (t-head.cn/ppu_name
-# exists). Override the terms for your cluster, or set to null to disable the
-# affinity entirely (not recommended: the exporter would crashloop on
-# non-SAIL nodes).
+# When true, this component ignores the umbrella chart's stack-level
+# global.nodeSelector / global.nodeAffinity placement values entirely.
+# Keep a boolean; with --set use --set-string ignoreGlobalNodePlacement=true.
+ignoreGlobalNodePlacement: false
+
+# SAIL node affinity (a nodeAffinity object). The exporter exits when it finds
+# no SAIL devices, so it must only schedule on SAIL nodes. Defaults to the
+# required SAIL terms; stack-level global.nodeAffinity expressions are AND-ed
+# into every term and local values win. Set to {} only when the deploying side
+# (e.g. the sail-infra-stack bundle) supplies all constraints.
 sailNodeAffinity:
   requiredDuringSchedulingIgnoredDuringExecution:
     nodeSelectorTerms:
