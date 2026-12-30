@@ -111,30 +111,16 @@ the globals entirely.
 {{- define "device-exporter-for-sail.stackNodeSelector" -}}
 {{- $local := .Values.nodeSelector | default dict -}}
 {{- $global := dict -}}
-{{- if and (not .Values.ignoreGlobalNodePlacement) .Values.global -}}
+{{- if and (ne (.Values.ignoreGlobalNodePlacement | toString | lower) "true") .Values.global -}}
 {{- $global = .Values.global.nodeSelector | default dict -}}
 {{- end -}}
 {{- $merged := mergeOverwrite (deepCopy $global) $local -}}
 {{- if $merged }}{{ toYaml $merged }}{{ end -}}
 {{- end -}}
 
-{{- define "device-exporter-for-sail.stackNodeAffinityExprs" -}}
-{{- if and (not .Values.ignoreGlobalNodePlacement) .Values.global .Values.global.nodeAffinity -}}
-{{- $exprs := .Values.global.nodeAffinity.matchExpressions | default list -}}
-{{- if $exprs }}{{ toYaml $exprs }}{{ end -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
-stackAffinity renders the nodeAffinity content (the body under
-`affinity.nodeAffinity:`): the values-driven sailNodeAffinity with any
-global matchExpressions appended into every nodeSelectorTerm. When
-sailNodeAffinity is empty but globals provide expressions, a single term is
-created from them.
-*/}}
 {{- define "device-exporter-for-sail.stackAffinity" -}}
 {{- $exprs := list -}}
-{{- if and (not .Values.ignoreGlobalNodePlacement) .Values.global .Values.global.nodeAffinity -}}
+{{- if and (ne (.Values.ignoreGlobalNodePlacement | toString | lower) "true") .Values.global .Values.global.nodeAffinity -}}
 {{- $exprs = .Values.global.nodeAffinity.matchExpressions | default list -}}
 {{- end -}}
 {{- $local := .Values.sailNodeAffinity | default dict | deepCopy -}}
@@ -145,7 +131,9 @@ created from them.
 {{- $_ := set $term "matchExpressions" (concat ($term.matchExpressions | default list) $exprs) -}}
 {{- end -}}
 {{- else -}}
-{{- $local = dict "requiredDuringSchedulingIgnoredDuringExecution" (dict "nodeSelectorTerms" (list (dict "matchExpressions" $exprs))) -}}
+{{- $req := $local.requiredDuringSchedulingIgnoredDuringExecution | default dict | deepCopy -}}
+{{- $_ := set $req "nodeSelectorTerms" (list (dict "matchExpressions" $exprs)) -}}
+{{- $_ := set $local "requiredDuringSchedulingIgnoredDuringExecution" $req -}}
 {{- end -}}
 {{- end -}}
 {{- if $local }}{{ toYaml $local }}{{ end -}}

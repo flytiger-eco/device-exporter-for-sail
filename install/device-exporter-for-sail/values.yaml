@@ -19,15 +19,25 @@ nodeSelector: {}
 
 # When true, this component ignores the umbrella chart's stack-level
 # global.nodeSelector / global.nodeAffinity placement values entirely.
+# Keep a boolean; with --set use --set-string ignoreGlobalNodePlacement=true.
 ignoreGlobalNodePlacement: false
 
 # SAIL node affinity (a nodeAffinity object). The exporter exits when it finds
-# no SAIL devices, so it must only schedule on SAIL nodes. Empty by default:
-# the chart ships placement-neutral and the deploying side (e.g. the
-# sail-infra-stack bundle) supplies the terms for your cluster.
-# Empty by default: the chart ships placement-neutral. The deploying side
-# (e.g. the sail-infra-stack bundle) supplies the SAIL node constraints.
-sailNodeAffinity: {}
+# no SAIL devices, so it must only schedule on SAIL nodes. Defaults to the
+# required SAIL terms; stack-level global.nodeAffinity expressions are AND-ed
+# into every term and local values win. Set to {} only when the deploying side
+# (e.g. the sail-infra-stack bundle) supplies all constraints.
+sailNodeAffinity:
+  requiredDuringSchedulingIgnoredDuringExecution:
+    nodeSelectorTerms:
+      - matchExpressions:
+          - key: t-head.cn/ppu.schedule
+            operator: In
+            values:
+              - "true"
+      - matchExpressions:
+          - key: t-head.cn/ppu_name
+            operator: Exists
 
 # Tolerations scoped to SAIL taint keys so the exporter runs on
 # tainted/dedicated SAIL nodes without blanket-tolerating unrelated taints.

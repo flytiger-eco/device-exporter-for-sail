@@ -148,6 +148,12 @@ helm install device-exporter-for-sail install/device-exporter-for-sail -n kube-s
   --set runtimeLibraries.sdkHostPath=/usr/local/SAIL_SDK/targets/x86_64-linux/lib
 ```
 
+**Stack-level placement**: the chart defaults to the required SAIL node affinity
+(the exporter exits on nodes without SAIL devices). An umbrella chart (e.g.
+sail-infra-stack) can add `global.nodeSelector` / `global.nodeAffinity.matchExpressions`,
+merged (AND-ed into every affinity term) with local values winning;
+`ignoreGlobalNodePlacement=true` opts the component out of the globals.
+
 Then scrape the pods on port 9400, or port-forward one pod:
 
 ```sh
