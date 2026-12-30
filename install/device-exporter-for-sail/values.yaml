@@ -17,6 +17,10 @@ imagePullSecrets: []
 #     kubernetes.io/hostname: node-1
 nodeSelector: {}
 
+# When true, this component ignores the umbrella chart's stack-level
+# global.nodeSelector / global.nodeAffinity placement values entirely.
+ignoreGlobalNodePlacement: false
+
 # Required SAIL node affinity (a nodeAffinity object). The exporter exits when
 # it finds no SAIL devices, so it must only schedule on SAIL nodes. The default
 # matches device-plugin-for-sail: nodes labeled for SAIL scheduling

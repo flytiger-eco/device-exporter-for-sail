@@ -31,14 +31,14 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.nodeSelector }}
+      {{- with include "device-exporter-for-sail.stackNodeSelector" . }}
       nodeSelector:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
-      {{- with .Values.sailNodeAffinity }}
+      {{- with include "device-exporter-for-sail.stackAffinity" . }}
       affinity:
         nodeAffinity:
-          {{- toYaml . | nindent 10 }}
+          {{- . | nindent 10 }}
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:

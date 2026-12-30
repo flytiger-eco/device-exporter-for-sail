@@ -96,3 +96,57 @@ LD_LIBRARY_PATH assembled from the configured runtime-library mounts.
 {{- join ":" $paths }}
 {{- end }}
 {{- end }}
+
+{{/*
+Stack-level node placement contract.
+
+An umbrella chart may set global.nodeSelector (map) and
+global.nodeAffinity.matchExpressions (list); Helm propagates them to every
+subchart as .Values.global. Final placement = builtin ∧ global ∧ local:
+component-builtin constraints stay intact, globals merge in, and local values
+win key conflicts. ignoreGlobalNodePlacement=true opts the component out of
+the globals entirely.
+*/}}
+
+{{- define "device-exporter-for-sail.stackNodeSelector" -}}
+{{- $local := .Values.nodeSelector | default dict -}}
+{{- $global := dict -}}
+{{- if and (not .Values.ignoreGlobalNodePlacement) .Values.global -}}
+{{- $global = .Values.global.nodeSelector | default dict -}}
+{{- end -}}
+{{- $merged := mergeOverwrite (deepCopy $global) $local -}}
+{{- if $merged }}{{ toYaml $merged }}{{ end -}}
+{{- end -}}
+
+{{- define "device-exporter-for-sail.stackNodeAffinityExprs" -}}
+{{- if and (not .Values.ignoreGlobalNodePlacement) .Values.global .Values.global.nodeAffinity -}}
+{{- $exprs := .Values.global.nodeAffinity.matchExpressions | default list -}}
+{{- if $exprs }}{{ toYaml $exprs }}{{ end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+stackAffinity renders the nodeAffinity content (the body under
+`affinity.nodeAffinity:`): the values-driven sailNodeAffinity with any
+global matchExpressions appended into every nodeSelectorTerm. When
+sailNodeAffinity is empty but globals provide expressions, a single term is
+created from them.
+*/}}
+{{- define "device-exporter-for-sail.stackAffinity" -}}
+{{- $exprs := list -}}
+{{- if and (not .Values.ignoreGlobalNodePlacement) .Values.global .Values.global.nodeAffinity -}}
+{{- $exprs = .Values.global.nodeAffinity.matchExpressions | default list -}}
+{{- end -}}
+{{- $local := .Values.sailNodeAffinity | default dict | deepCopy -}}
+{{- if $exprs -}}
+{{- $terms := dig "requiredDuringSchedulingIgnoredDuringExecution" "nodeSelectorTerms" list $local -}}
+{{- if $terms -}}
+{{- range $term := $terms -}}
+{{- $_ := set $term "matchExpressions" (concat ($term.matchExpressions | default list) $exprs) -}}
+{{- end -}}
+{{- else -}}
+{{- $local = dict "requiredDuringSchedulingIgnoredDuringExecution" (dict "nodeSelectorTerms" (list (dict "matchExpressions" $exprs))) -}}
+{{- end -}}
+{{- end -}}
+{{- if $local }}{{ toYaml $local }}{{ end -}}
+{{- end -}}
